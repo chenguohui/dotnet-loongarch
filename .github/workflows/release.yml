@@ -54,7 +54,9 @@ jobs:
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
       releases: ${{ steps.gen.outputs.releases }}
+      test_matrix: ${{ steps.gen.outputs.test_matrix }}
       has_targets: ${{ steps.gen.outputs.has_targets }}
+      has_tests: ${{ steps.gen.outputs.has_tests }}
     steps:
     - uses: actions/checkout@v4
 
@@ -115,11 +117,27 @@ jobs:
           | {include: map(. + {latest: ($n == 1 and (.prerelease | not) and .is_default)})}
         ' matrix.json > releases.json
 
+        # 运行时测试矩阵（smoke / r2r）：只收 runtime_test == full 且配置了 test_rootfs 的变体；
+        # ABI1.0（unsupported）不跑运行时测试，在摘要里显式列出（见 docs/abi-calibration.md）。
+        jq -c '
+          [ .[]
+            | select((.runtime_test // "") == "full" and (.test_rootfs // "") != "")
+            | { test_id: (.release_tag + "--" + .variant),
+                artifact_name: ("assets--" + .release_tag + "--" + .variant),
+                release_tag, variant, abi, rid, elf_flags, sdk_version, major,
+                test_rootfs, test_invariant: (.test_invariant // "1"),
+                glibc_max: (.glibc_max // ""), glibcxx_max: (.glibcxx_max // ""),
+                runtime_test } ]
+          | {include: .}' matrix.json > test.json
+
         echo "has_targets=$(jq 'length > 0' matrix.json)" >> "$GITHUB_OUTPUT"
         echo "matrix={\"include\":$(cat matrix.json)}" >> "$GITHUB_OUTPUT"
         echo "releases=$(cat releases.json)" >> "$GITHUB_OUTPUT"
+        echo "has_tests=$(jq '.include | length > 0' test.json)" >> "$GITHUB_OUTPUT"
+        printf 'test_matrix=%s\n' "$(cat test.json)" >> "$GITHUB_OUTPUT"
         echo "--- 构建矩阵 ---"; cat matrix.json
         echo "--- 发布矩阵 ---"; cat releases.json
+        echo "--- 运行时测试矩阵 ---"; cat test.json
 
         # 摘要顶上先回显 dispatch 输入：release 关掉时 release job 会整块消失（job 级 if 为假、
         # 矩阵都不展开），run 页上只剩一个 skipped 的 "release"。而这件事事后没法补救 ——
@@ -149,6 +167,22 @@ jobs:
           echo "### 本次构建目标"
           echo
           jq -r '.[] | "- `\(.ref)` × \(.variant) → Release `\(.release_tag)`"' matrix.json
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        {
+          echo
+          echo "### 运行时测试矩阵（smoke / r2r）"
+          echo
+          if [ "$(jq '.include | length' test.json)" -gt 0 ]; then
+            jq -r '.include[] | "- `\(.test_id)`（\(.abi) · `\(.test_rootfs)`）"' test.json
+          else
+            echo "（无）"
+          fi
+          skipped=$(jq -r '[.[] | select((.runtime_test // "") != "full") | "`\(.release_tag)` / \(.variant)（\(.runtime_test // "未配置")）"] | join("，")' matrix.json)
+          if [ -n "$skipped" ]; then
+            echo
+            echo "跳过运行时测试（runtime_test != full）：$skipped"
+          fi
         } >> "$GITHUB_STEP_SUMMARY"
 
     # 给 selfcheck.yml 用：它要知道「本次构建发布了哪些 release_tag」才能去体检。
@@ -531,3 +565,113 @@ jobs:
         fi
 
         gh release create "${{ matrix.release_tag }}" -R "$GITHUB_REPOSITORY" "${args[@]}" "${assets[@]}"
+
+  # 构建后的运行时测试（smoke / r2r）：矩阵来自 prepare 的 test_matrix。
+  # 首版不阻塞 Release（与 release job 并行，只做可见结果）；稳定后再收紧为发布门禁。
+  sdk-test:
+    needs: [prepare, build]
+    if: ${{ always() && needs.prepare.outputs.has_tests == 'true' && needs.build.result != 'cancelled' }}
+    uses: ./.github/workflows/sdk-test.yml
+    with:
+      matrix: ${{ needs.prepare.outputs.test_matrix }}
+
+  # 每个 release_tag 一份自检报告：构建静态自检 + 发布后静态体检（与 selfcheck.yml 同口径）
+  # + smoke / r2r 运行时测试；上传 artifact、写 job summary，并追加到 Release notes。
+  report:
+    needs: [prepare, build, release, sdk-test]
+    if: ${{ always() && needs.prepare.outputs.has_targets == 'true' && needs.build.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.releases) }}
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Download build artifacts
+      uses: actions/download-artifact@v4
+      continue-on-error: true
+      with:
+        pattern: assets--${{ matrix.release_tag }}--*
+        path: assets
+        merge-multiple: true
+
+    - name: Download test results
+      uses: actions/download-artifact@v4
+      continue-on-error: true
+      with:
+        pattern: test-*--${{ matrix.release_tag }}--*
+        path: results
+
+    # 与 selfcheck.yml 相同的 ildasm 版本：只读 ECMA-335 元数据，跨运行时版本结果一致
+    - name: 取 ildasm
+      env:
+        ILDASM_VER: '10.0.12'
+      run: |
+        set -euo pipefail
+        curl -sSL --retry 3 -o ildasm.nupkg \
+          "https://www.nuget.org/api/v2/package/runtime.linux-x64.Microsoft.NETCore.ILDAsm/${ILDASM_VER}"
+        unzip -q -o ildasm.nupkg 'runtimes/linux-x64/native/ildasm' -d ild
+        chmod +x ild/runtimes/linux-x64/native/ildasm
+
+    - name: 生成自检报告
+      env:
+        TAG: ${{ matrix.release_tag }}
+        ILDASM: ${{ github.workspace }}/ild/runtimes/linux-x64/native/ildasm
+      run: |
+        set -euo pipefail
+        mkdir -p assets results
+        bash scripts/sdk-test/release-report.sh \
+          --tag "$TAG" \
+          --assets-dir assets \
+          --results-dir results \
+          --config config/targets.json \
+          --ildasm "$ILDASM" \
+          --out "report-$TAG.md" \
+          --json "report-$TAG.json"
+        cat "report-$TAG.md" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: 上传自检报告
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sdk-release-report--${{ matrix.release_tag }}
+        retention-days: 30
+        if-no-files-found: warn
+        path: |
+          report-${{ matrix.release_tag }}.md
+          report-${{ matrix.release_tag }}.json
+
+    - name: 追加到 Release notes
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ matrix.release_tag }}
+        DO_RELEASE: ${{ inputs.release }}
+      run: |
+        set -euo pipefail
+        if [ "$DO_RELEASE" != "true" ]; then
+          echo "inputs.release=false，不更新 Release notes"
+          exit 0
+        fi
+        if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          echo "Release $TAG 不存在（构建失败/被跳过），跳过更新 notes"
+          exit 0
+        fi
+        gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body -q .body > base-notes.md || : > base-notes.md
+        awk '
+          /^<!-- sdk-release-report:start -->$/ { skip=1; next }
+          /^<!-- sdk-release-report:end -->$/ { skip=0; next }
+          !skip { print }
+        ' base-notes.md > cleaned-notes.md
+        {
+          cat cleaned-notes.md
+          echo
+          echo '<!-- sdk-release-report:start -->'
+          cat "report-$TAG.md"
+          echo
+          echo '<!-- sdk-release-report:end -->'
+        } > merged-notes.md
+        gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file merged-notes.md

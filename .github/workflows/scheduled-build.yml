@@ -55,6 +55,40 @@ jobs:
           -f commit_short="$COMMIT_SHORT" \
           -f official_build_id="$OFFICIAL_BUILD_ID"
 
+  # 从 config/targets.json 生成运行时测试矩阵（变体 → rootfs/rid/期望值），
+  # artifact 名与下面 build job 的 upload-artifact 名一一对应。
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      test_matrix: ${{ steps.plan.outputs.test_matrix }}
+      has_tests: ${{ steps.plan.outputs.has_tests }}
+    steps:
+    - uses: actions/checkout@v4
+    - id: plan
+      run: |
+        set -euo pipefail
+        jq -c '
+          .variants as $V | .abis as $A
+          | [
+              {test_id:"linux", artifact_name:"dotnet-sdk-linux", variant:"lns23"},
+              {test_id:"linux-musl", artifact_name:"dotnet-sdk-linux-musl", variant:"alpine"}
+            ]
+          | map(. as $m | ($V[$m.variant]) as $v
+              | {test_id: $m.test_id, artifact_name: $m.artifact_name,
+                 variant: $m.variant, abi: "abi2.0",
+                 rid: $v.rid, elf_flags: $A["abi2.0"].elf_flags,
+                 sdk_version: "",
+                 test_rootfs: $v.test_rootfs,
+                 test_invariant: ($v.test_invariant // "1"),
+                 glibc_max: ($v.glibc_max // ""),
+                 glibcxx_max: ($v.glibcxx_max // ""),
+                 runtime_test: $A["abi2.0"].runtime_test})
+          | {include: .}' config/targets.json > test.json
+        printf 'test_matrix=%s\n' "$(cat test.json)" >> "$GITHUB_OUTPUT"
+        echo "has_tests=$(jq '.include | length > 0' test.json)" >> "$GITHUB_OUTPUT"
+        cat test.json
+
   build:
     if: github.event_name == 'workflow_dispatch'
     strategy:
@@ -117,3 +151,12 @@ jobs:
         path: |
           ${{ github.workspace }}/dotnet/artifacts/assets/Release/Sdk/*/dotnet-sdk-*.tar.gz
           ${{ github.workspace }}/dotnet/artifacts/assets/Release/Private.SourceBuilt.Artifacts.*.tar.gz
+
+  # 构建后的运行时测试（smoke / r2r）：复用与 release.yml 相同的 sdk-test.yml。
+  # scheduled build 的 SDK 版本不固定（upstream main），由 guest 脚本从 SDK 内部推导。
+  sdk-test:
+    needs: [plan, build]
+    if: ${{ always() && needs.plan.outputs.has_tests == 'true' && needs.build.result != 'cancelled' }}
+    uses: ./.github/workflows/sdk-test.yml
+    with:
+      matrix: ${{ needs.plan.outputs.test_matrix }}
