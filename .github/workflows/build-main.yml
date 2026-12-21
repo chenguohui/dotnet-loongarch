@@ -41,9 +41,11 @@ jobs:
 
     - name: Build
       run: |
+        # 暂不传 --clean-while-building：避免与 finish-source-only 的 project.assets.json
+        # 扫描竞态（dotnet/dotnet#11994），待修复合入后再恢复
         docker run --platform linux/amd64 --rm -v${{ github.workspace }}/dotnet:/dotnet -w /dotnet -e ROOTFS_DIR=/crossrootfs/loongarch64 \
           ghcr.io/chenguohui/dotnet-buildtools-prereqs-docker:${{ matrix.docker_tag }} \
-            ./build.sh --clean-while-building --prep -sb --os ${{ matrix.name }} --rid ${{ matrix.name }}-loongarch64 \
+            ./build.sh --prep -sb --os ${{ matrix.name }} --rid ${{ matrix.name }}-loongarch64 \
               --arch loongarch64 --branding repodefault -p:OfficialBuildId=$(date +%Y%m%d).$(date +%-H)
 
     - name: List assets directory

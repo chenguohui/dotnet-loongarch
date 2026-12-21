@@ -222,6 +222,9 @@ jobs:
       run: |
         set -euo pipefail
 
+        # 不传 --clean-while-building：VMR 的异步 rm -rf 会与 finish-source-only 里
+        # WritePackageUsageData 全仓扫描 project.assets.json 产生竞态，间歇性报
+        # DirectoryNotFoundException（dotnet/dotnet#11994；合入后再恢复该参数以节省磁盘）
         case '${{ matrix.major }}' in
           9)
             # .NET 9 的 VMR 用 prep-source-build.sh 准备源；9.0 的 build.sh 没有 --prep/--rid，
@@ -235,10 +238,10 @@ jobs:
             if [ '${{ matrix.os }}' = 'linux-musl' ]; then
               props="$props /p:HostRid=${{ matrix.rid }} /p:PortableRid=${{ matrix.rid }} /p:TargetArchitecture=loongarch64"
             fi
-            CMD="./prep-source-build.sh && ./build.sh -c Release -sb --os ${{ matrix.os }} --arch loongarch64 --clean-while-building -- $props"
+            CMD="./prep-source-build.sh && ./build.sh -c Release -sb --os ${{ matrix.os }} --arch loongarch64 -- $props"
             ;;
           10|11|12)
-            CMD="./build.sh --clean-while-building --prep -sb --os ${{ matrix.os }} --rid ${{ matrix.rid }} --arch loongarch64 --branding ${{ matrix.branding }} -p:OfficialBuildId=${{ matrix.buildid }}"
+            CMD="./build.sh --prep -sb --os ${{ matrix.os }} --rid ${{ matrix.rid }} --arch loongarch64 --branding ${{ matrix.branding }} -p:OfficialBuildId=${{ matrix.buildid }}"
             ;;
           *)
             echo "::error::major=${{ matrix.major }} 没有对应的构建命令"
