@@ -1,6 +1,6 @@
 name: SDK self-check (published releases)
 
-# 体检「已经发出去的」SDK 资产，对应 build.yml 里构建时的 scripts/selfcheck.sh。
+# 体检「已经发出去的」SDK 资产，对应 release.yml 里构建时的 scripts/selfcheck.sh。
 # 构建时的门禁只能证明当下那次构建没问题；发布之后资产躺在 Release 里，
 # 没有任何东西再核对过它 —— 这个工作流就是补这一环：拿 Release 里的 tar.gz 解包，
 # 量 GLIBCXX / GLIBC 上限、ELF flags、解释器与 RID 是否相符、analyzers 引用了哪个
@@ -12,10 +12,10 @@ name: SDK self-check (published releases)
 # 那属于流水线故障，不该被静默吞掉。
 #
 # 触发方式：
-#   - build.yml 跑完自动（读它留下的 release-plan 工件，与 test.yml 同一套路）
+#   - release.yml 跑完自动（读它留下的 release-plan 工件，与 test.yml 同一套路）
 #   - 手动 workflow_dispatch：可以指定任意历史 Release 的 tag，留空则取最近 5 个
 #
-# 自动链：build.yml →（本工作流）→ nupkg.yml。自检**全绿**（配置表期望的每个变体都有
+# 自动链：release.yml →（本工作流）→ nupkg.yml。自检**全绿**（配置表期望的每个变体都有
 # 结果、且没有 ❌；⚠️ 不拦）的 Release 会自动交给 nupkg.yml 去推 nupkg；手动的体检
 # 不触发上传（那是来看现状的，要补传直接手动跑 nupkg.yml）。配置表里 nupkg: false 的
 # tag 不参与自动上传（.NET 12 默认关闭）—— 要推就手动跑 nupkg.yml 并显式给 tag。
@@ -78,7 +78,7 @@ jobs:
 
         # ── 0. 期望集：config/targets.json 里 enabled: true 的行 ──────────────
         # 「这个 Release 应该有哪几个变体」只认配置表，不看构建实际发了什么。推导规则与
-        # build.yml 的 prepare 逐字相同（sdk_version 去掉 ref 的 v 前缀与 -abiX.0 后缀、
+        # release.yml 的 prepare 逐字相同（sdk_version 去掉 ref 的 v 前缀与 -abiX.0 后缀、
         # release_tag = v<sdk_version>-<abi>；条目里显式写了就用显式的）。
         # 为什么必须看 enabled：net11 的 lns8 是「分支未就绪」的占位行（enabled: false），
         # 把它算成期望值会让每次体检都报一个不存在的缺失。
@@ -107,7 +107,7 @@ jobs:
         mapfile -t cfg_tags < <(printf '%s\n' "${!TAG_EXPECT[@]}" | LC_ALL=C sort)
 
         # ── 1. 本次要体检哪些 Release ────────────────────────────────────────
-        # workflow_run：唯一来源是 build.yml 的 prepare 留下的 release-plan
+        # workflow_run：唯一来源是 release.yml 的 prepare 留下的 release-plan
         #   （本次意图发布的 tag）。读不到就是「这次构建没走到发布」—— 什么都不做，
         #   **不要**回退去查历史 Release，那会把早就体检过的版本重查一遍。
         #   实际发没发以 gh release 为准，下一步逐个核对。
@@ -354,7 +354,7 @@ jobs:
 
         # ── 期望集（config 里 enabled 的行）→ 缺哪些变体 ─────────────────────
         # 「这个 Release 应该有哪几个变体」只看配置表，不看构建实际发了什么。
-        # 推导规则与 build.yml 的 prepare（和本文件 plan job）逐字相同。
+        # 推导规则与 release.yml 的 prepare（和本文件 plan job）逐字相同。
         fam_of() { case "$1" in *musl*) echo musl ;; *) echo glibc ;; esac; }
         declare -A VAR_RID=() TAG_EXPECT=()
         while IFS=$'\t' read -r t v r; do
@@ -495,7 +495,7 @@ jobs:
           for t in ${clean[@]+"${clean[@]}"}; do echo "- ✅ \`$t\` 全绿"; done
           for u in ${unclean[@]+"${unclean[@]}"}; do echo "- ❌ $u"; done
           echo
-          echo "> 全绿 = 配置表期望的每个变体都有结果且没有 ❌（⚠️ 不拦）。build.yml 触发的"
+          echo "> 全绿 = 配置表期望的每个变体都有结果且没有 ❌（⚠️ 不拦）。release.yml 触发的"
           echo "> 那一轮里，全绿的 tag 会自动交给 nupkg.yml 上传 nupkg（nupkg: false 的除外）。"
           echo
           echo "### 各资产报告"
@@ -530,7 +530,7 @@ jobs:
           clean-tags.txt
 
     # 自检全绿的 Release → 触发 nupkg.yml（按白名单把 PSA 里的包推到龙芯 feed）。
-    # 只在「build.yml 跑完自动触发的这一轮」里做：手动跑 selfcheck 是来体检历史版本的，
+    # 只在「release.yml 跑完自动触发的这一轮」里做：手动跑 selfcheck 是来体检历史版本的，
     # 不该顺手把包推出去（要补传就直接手动触发 nupkg.yml）。
     - name: 触发 nupkg 上传
       if: ${{ github.event_name == 'workflow_run' }}

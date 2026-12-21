@@ -1,4 +1,5 @@
 name: Release LoongArch .NET SDK
+run-name: "Release LoongArch .NET SDK ${{ inputs.version || inputs.target }}"
 
 on:
   workflow_dispatch:
@@ -19,6 +20,11 @@ on:
           - net11
           - net12
         default: all
+      version:
+        description: '版本信息（仅用于 run 标题显示，如 v11.0.101；留空显示 target）'
+        required: false
+        type: string
+        default: ''
       release:
         description: '创建 GitHub Release'
         required: true
@@ -31,7 +37,7 @@ on:
         default: false
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 构建目标表在 config/targets.json（build.yml / selfcheck.yml 共用）：
+# 构建目标表在 config/targets.json（release.yml / selfcheck.yml 共用）：
 #   targets[]  每条 = 一个 (ref × 构建变体)；同一个 release_tag 的多条变体
 #              （如 lns23 + alpine）合并发布到同一个 GitHub Release
 #   abis[]     elf_flags —— 按 ABI 区分

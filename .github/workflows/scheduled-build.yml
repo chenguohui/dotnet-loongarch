@@ -1,0 +1,119 @@
+name: Scheduled Build LoongArch .NET SDK
+
+# 每 4 小时构建一次 upstream dotnet/dotnet main。
+# run-name 只能引用 github / inputs 上下文，schedule 事件本身拿不到上游 commit 与
+# OfficialBuildId；所以 schedule 只跑轻量的 dispatch job，解析出两者后用
+# workflow_dispatch 触发真正的 build job（新 run 的标题由 inputs 拼出）。
+run-name: "${{ github.event_name == 'schedule' && 'Trigger scheduled LoongArch .NET SDK build' || format('Scheduled Build LoongArch .NET SDK {0} @ {1}', inputs.commit_short || inputs.commit, inputs.official_build_id) }}"
+
+on:
+  schedule:
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'dotnet/dotnet main 的完整 commit sha（由 schedule 的 dispatch job 解析）'
+        required: true
+        type: string
+      commit_short:
+        description: 'run 标题显示的短 commit sha（仅显示用；留空显示完整 commit）'
+        required: false
+        type: string
+        default: ''
+      official_build_id:
+        description: 'OfficialBuildId（如 20261221.3）'
+        required: true
+        type: string
+
+jobs:
+  dispatch:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+    - name: Resolve upstream main commit and OfficialBuildId
+      id: res
+      run: |
+        set -euo pipefail
+        commit=$(git ls-remote https://github.com/dotnet/dotnet refs/heads/main | awk '{print $1}')
+        test -n "$commit"
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        echo "commit_short=${commit:0:12}" >> "$GITHUB_OUTPUT"
+        echo "official_build_id=$(date -u +%Y%m%d).$(date -u +%-H)" >> "$GITHUB_OUTPUT"
+        echo "upstream main: $commit"
+    - name: Dispatch build run
+      env:
+        GH_TOKEN: ${{ github.token }}
+        COMMIT: ${{ steps.res.outputs.commit }}
+        COMMIT_SHORT: ${{ steps.res.outputs.commit_short }}
+        OFFICIAL_BUILD_ID: ${{ steps.res.outputs.official_build_id }}
+      run: |
+        gh workflow run scheduled-build.yml \
+          --repo "$GITHUB_REPOSITORY" --ref main \
+          -f commit="$COMMIT" \
+          -f commit_short="$COMMIT_SHORT" \
+          -f official_build_id="$OFFICIAL_BUILD_ID"
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        include:
+          - name: linux
+            libc: glibc
+            docker_tag: azurelinux-3.0-net10.0-cross-loongarch64-lns23
+          - name: linux-musl
+            libc: musl
+            docker_tag: azurelinux-3.0-net10.0-cross-loongarch64-musl
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Maximize build space
+      uses: AdityaGarg8/remove-unwanted-software@v4.1
+      with:
+        remove-dotnet: 'true'
+        remove-android: 'true'
+        remove-haskell: 'true'
+        remove-codeql: 'true'
+        remove-cached-tools: 'true'
+
+    - name: Clone repository
+      env:
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        git init dotnet
+        git -C dotnet remote add origin https://github.com/dotnet/dotnet
+        git -C dotnet fetch --depth 1 origin "$COMMIT"
+        git -C dotnet checkout --detach FETCH_HEAD
+        git -C dotnet log -1 --format='%H %s'
+
+    - name: Apply patches
+      run: |
+        cd dotnet
+        sed -i "/<KeepNativeSymbols/ s/true/false/g" src/runtime/Directory.Build.props
+        cp -v src/runtime/src/libraries/System.IO.Ports/pkg/runtime.linux-x64.runtime.native.System.IO.Ports.proj src/runtime/src/libraries/System.IO.Ports/pkg/runtime.linux-loongarch64.runtime.native.System.IO.Ports.proj
+        cp -v src/runtime/src/libraries/System.IO.Ports/pkg/runtime.linux-x64.runtime.native.System.IO.Ports.proj src/runtime/src/libraries/System.IO.Ports/pkg/runtime.linux-musl-loongarch64.runtime.native.System.IO.Ports.proj
+
+    - name: Build
+      env:
+        OFFICIAL_BUILD_ID: ${{ inputs.official_build_id }}
+      run: |
+        # 暂不传 --clean-while-building：避免与 finish-source-only 的 project.assets.json
+        # 扫描竞态（dotnet/dotnet#11994），待修复合入后再恢复
+        docker run --platform linux/amd64 --rm -v${{ github.workspace }}/dotnet:/dotnet -w /dotnet -e ROOTFS_DIR=/crossrootfs/loongarch64 \
+          ghcr.io/chenguohui/dotnet-buildtools-prereqs-docker:${{ matrix.docker_tag }} \
+            ./build.sh --prep -sb --os ${{ matrix.name }} --rid ${{ matrix.name }}-loongarch64 \
+              --arch loongarch64 --branding repodefault -p:OfficialBuildId="$OFFICIAL_BUILD_ID"
+
+    - name: List assets directory
+      run: |
+        find "${{ github.workspace }}/dotnet/artifacts/assets/"
+    - name: Upload .NET
+      uses: actions/upload-artifact@v4
+      with:
+        name: dotnet-sdk-${{ matrix.name }}
+        path: |
+          ${{ github.workspace }}/dotnet/artifacts/assets/Release/Sdk/*/dotnet-sdk-*.tar.gz
+          ${{ github.workspace }}/dotnet/artifacts/assets/Release/Private.SourceBuilt.Artifacts.*.tar.gz

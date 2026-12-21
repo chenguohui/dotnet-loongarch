@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "构建目标表 —— build.yml / selfcheck.yml / nupkg.yml 共用的唯一事实来源。",
+    "构建目标表 —— release.yml / selfcheck.yml / nupkg.yml 共用的唯一事实来源。",
     "",
     "targets[]  每条 = 一个 (ref × 构建变体)。同一个 release_tag 的多个变体（如 lns23 + alpine）",
     "           合并发布到同一个 GitHub Release。",

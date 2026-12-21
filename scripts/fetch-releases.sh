@@ -2,8 +2,8 @@
 # ============================================================================
 # fetch-releases.sh —— 把 config/targets.json 里 enabled 的发布产物拉到本地
 #
-# 对象是 GitHub Release 里 build.yml 发出去的资产（默认只取 SDK tar.gz，--all 时连
-# Private.SourceBuilt.Artifacts.* 一起）。tag 不在配置表里直接写着，按与 build.yml 的
+# 对象是 GitHub Release 里 release.yml 发出去的资产（默认只取 SDK tar.gz，--all 时连
+# Private.SourceBuilt.Artifacts.* 一起）。tag 不在配置表里直接写着，按与 release.yml 的
 # prepare、selfcheck.yml 的 plan 逐字相同的规则从 ref + abi 推导：
 #   sdk_version = ref 去掉 "v" 前缀与 "-abiX.0" 后缀（条目里显式写了就用显式的）
 #   release_tag = v<sdk_version>-<abi>（同上）

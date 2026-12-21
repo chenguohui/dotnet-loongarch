@@ -14,7 +14,7 @@ name: Upload LoongArch nupkgs
 # 触发方式：
 #   - 手动 workflow_dispatch：补传/回填历史版本；留空 = config 里 enabled 且没有关掉
 #     nupkg 的全部；显式给 release_tags 时不受这两个开关限制（nupkg: false 的也能推）
-#   - selfcheck.yml 自检全绿后自动触发（build.yml → selfcheck.yml → nupkg.yml），
+#   - selfcheck.yml 自检全绿后自动触发（release.yml → selfcheck.yml → nupkg.yml），
 #     只传全绿的那些 tag；自检第一版只报告，所以「全绿」由那份报告算出来。
 #     自动链里配置表 nupkg: false 的 tag 会被 selfcheck.yml 挡掉（.NET 12 默认关闭）
 #
