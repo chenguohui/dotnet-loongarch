@@ -8,7 +8,9 @@ run-name: "${{ github.event_name == 'schedule' && 'Trigger scheduled LoongArch .
 
 on:
   schedule:
-    - cron: '0 */4 * * *'
+    # 避开整点（GitHub 建议非 0 分钟，整点高负载会导致定时任务长时间延迟甚至丢弃）；
+    # 改名后的新 workflow 也需要一次 cron 变更来重新注册 schedule。
+    - cron: '17 */4 * * *'
   workflow_dispatch:
     inputs:
       commit:
