@@ -50,10 +50,14 @@ jobs:
       id: art
       run: |
         set -euo pipefail
-        if compgen -G "artifacts/dotnet-sdk-*.tar.gz" >/dev/null \
-           && compgen -G "artifacts/Private.SourceBuilt.Artifacts.*.tar.gz" >/dev/null; then
+        # upload-artifact 会保留路径相对公共祖先的层级（build 产物在
+        # artifacts/.../Release/Sdk/<ver>/ 或 artifacts/build-info/ 下），必须递归找
+        sdk=$(find artifacts -type f -name 'dotnet-sdk-*.tar.gz' -print -quit 2>/dev/null || true)
+        psa=$(find artifacts -type f -name 'Private.SourceBuilt.Artifacts.*.tar.gz' -print -quit 2>/dev/null || true)
+        if [ -n "$sdk" ] && [ -n "$psa" ]; then
           echo "present=true" >> "$GITHUB_OUTPUT"
-          ls -lh artifacts
+          echo "SDK: $sdk"
+          echo "PSA: $psa"
         else
           echo "present=false" >> "$GITHUB_OUTPUT"
           echo "::warning::artifact ${{ matrix.artifact_name }} 不存在（构建失败？），跳过 smoke"
@@ -148,10 +152,14 @@ jobs:
       id: art
       run: |
         set -euo pipefail
-        if compgen -G "artifacts/dotnet-sdk-*.tar.gz" >/dev/null \
-           && compgen -G "artifacts/Private.SourceBuilt.Artifacts.*.tar.gz" >/dev/null; then
+        # upload-artifact 会保留路径相对公共祖先的层级（build 产物在
+        # artifacts/.../Release/Sdk/<ver>/ 或 artifacts/build-info/ 下），必须递归找
+        sdk=$(find artifacts -type f -name 'dotnet-sdk-*.tar.gz' -print -quit 2>/dev/null || true)
+        psa=$(find artifacts -type f -name 'Private.SourceBuilt.Artifacts.*.tar.gz' -print -quit 2>/dev/null || true)
+        if [ -n "$sdk" ] && [ -n "$psa" ]; then
           echo "present=true" >> "$GITHUB_OUTPUT"
-          ls -lh artifacts
+          echo "SDK: $sdk"
+          echo "PSA: $psa"
         else
           echo "present=false" >> "$GITHUB_OUTPUT"
           echo "::warning::artifact ${{ matrix.artifact_name }} 不存在（构建失败？），跳过 r2r"

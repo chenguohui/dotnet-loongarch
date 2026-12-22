@@ -88,8 +88,9 @@ REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 ABI_PROBE_DIR="$REPO_ROOT/scripts/abi-probe"
 
 if [ -n "$ARTIFACT_DIR" ]; then
-  mapfile -t _sdks < <(find "$ARTIFACT_DIR" -maxdepth 1 -type f -name 'dotnet-sdk-*.tar.gz' | LC_ALL=C sort)
-  mapfile -t _psas < <(find "$ARTIFACT_DIR" -maxdepth 1 -type f -name 'Private.SourceBuilt.Artifacts.*.tar.gz' | LC_ALL=C sort)
+  # artifact 可能保留 upload-artifact 的相对层级（Sdk/<ver>/...、build-info/...），递归查找
+  mapfile -t _sdks < <(find "$ARTIFACT_DIR" -type f -name 'dotnet-sdk-*.tar.gz' | LC_ALL=C sort)
+  mapfile -t _psas < <(find "$ARTIFACT_DIR" -type f -name 'Private.SourceBuilt.Artifacts.*.tar.gz' | LC_ALL=C sort)
   [ "${#_sdks[@]}" -eq 1 ] || { echo "::error::artifact-dir 里应恰好有 1 个 dotnet-sdk-*.tar.gz，实际 ${#_sdks[@]} 个" >&2; exit 2; }
   [ "${#_psas[@]}" -eq 1 ] || { echo "::error::artifact-dir 里应恰好有 1 个 Private.SourceBuilt.Artifacts.*.tar.gz，实际 ${#_psas[@]} 个" >&2; exit 2; }
   SDK_TAR=${_sdks[0]}

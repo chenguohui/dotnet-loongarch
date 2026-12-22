@@ -75,15 +75,17 @@ declare -a SUMMARY_JSON=()
 OVERALL_OK=1
 
 find_sdk_for_rid() {   # rid
-  local rid=$1 f c=0 hit=""
-  for f in "$ASSETS_DIR"/dotnet-sdk-*.tar.gz; do
-    [ -f "$f" ] || continue
-    case "$f" in
-      *-"$rid".tar.gz) hit=$f; c=$((c + 1)) ;;
-    esac
-  done
-  [ "$c" -eq 1 ] && printf '%s' "$hit"
+  # assets 目录来自 upload-artifact：文件保留相对层级（build-info/、
+  # dotnet/artifacts/assets/Release/... 等），必须递归找
+  local rid=$1
+  local -a hits=()
+  mapfile -t hits < <(find "$ASSETS_DIR" -type f -name "dotnet-sdk-*-${rid}.tar.gz" | LC_ALL=C sort)
+  [ "${#hits[@]}" -eq 1 ] && printf '%s' "${hits[0]}"
   return 0
+}
+
+find_selfcheck_md() {   # variant
+  find "$ASSETS_DIR" -type f -name "selfcheck-$1.md" -print -quit 2>/dev/null || true
 }
 
 result_field() {   # json status
@@ -125,8 +127,8 @@ for row in "${VAR_ROWS[@]}"; do
   ROW_JSONS+=("$row_json")
 
   # 构建静态自检（build job 的 selfcheck.sh 报告随 artifact 上传）
-  build_md="$ASSETS_DIR/selfcheck-$variant.md"
-  if [ ! -f "$build_md" ]; then
+  build_md=$(find_selfcheck_md "$variant")
+  if [ -z "$build_md" ] || [ ! -f "$build_md" ]; then
     build_st="missing"
   elif grep -q '未通过' "$build_md"; then
     build_st="bad"
@@ -180,7 +182,7 @@ done
 for variant in "${VAR_NAMES[@]}"; do
   found=0
   for f in "${ROW_JSONS[@]}"; do
-    [ "$(jq -r '.variant // ""' "$f")" = "$variant" ] && [ "$(jq -r '.status // ""' "$f")" != "missing" ] && found=1
+    [ "$(jq -r '.variant // ""' "$f")" = "$variant" ] && found=1
   done
   if [ "$found" -eq 0 ]; then
     jq -nc --arg t "$TAG" --arg v "$variant" \
@@ -289,8 +291,9 @@ mkdir -p "$(dirname "$OUT")"
   for variant in "${VAR_NAMES[@]}"; do
     echo "<details><summary>build selfcheck · $variant</summary>"
     echo
-    if [ -f "$ASSETS_DIR/selfcheck-$variant.md" ]; then
-      cat "$ASSETS_DIR/selfcheck-$variant.md"
+    md=$(find_selfcheck_md "$variant")
+    if [ -n "$md" ] && [ -f "$md" ]; then
+      cat "$md"
     else
       echo "缺失（构建未产出 selfcheck-$variant.md）"
     fi
