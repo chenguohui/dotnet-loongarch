@@ -158,9 +158,14 @@ fi
 # 跑的是不是这个 SDK 自带的运行时？（防止误用镜像里的其它 dotnet）
 if printf '%s ' $PROBE_MODES | grep -q 'hello '; then
   note "### runtime_check"
-  grep -q "version=$RUNTIME_VER" /tmp/probe-hello.log \
-    && note "  OK   运行时版本 $RUNTIME_VER" \
-    || fail "运行时版本不是 $RUNTIME_VER: $(grep -o 'version=[^ ]*' /tmp/probe-hello.log || echo '(缺)')"
+  # Environment.Version 不带 prerelease 后缀（12.0.0-alpha.1.x 只打印 version=12.0.0），
+  # 而 FrameworkDescription 带完整版本（framework=.NET 12.0.0-alpha.1.x）；两者任一匹配即可
+  if grep -qF "version=$RUNTIME_VER" /tmp/probe-hello.log \
+     || grep -qF "framework=.NET $RUNTIME_VER" /tmp/probe-hello.log; then
+    note "  OK   运行时版本 $RUNTIME_VER"
+  else
+    fail "运行时版本不是 $RUNTIME_VER: $(grep -oE 'framework=[^ ]*|version=[^ ]*' /tmp/probe-hello.log | tr '\n' ' ' || echo '(缺)')"
+  fi
   if [ -n "$EXPECT_RID" ]; then
     grep -q "rid=$EXPECT_RID" /tmp/probe-hello.log \
       && note "  OK   RID $EXPECT_RID" \
