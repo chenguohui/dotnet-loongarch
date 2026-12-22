@@ -1,0 +1,149 @@
+name: SDK runtime tests (reusable)
+
+# release.yml 与 scheduled-build.yml 共用的运行时测试：
+#   smoke：dotnet --version/--info、单文件自包含 publish+运行、x64 feed-check、abi-probe 7 模式
+#   r2r  ：4 个发布组合（SF+SC / FDD+R2R / SF+SC+R2R / SF+SC+R2R+Trimmed）
+#
+# 输入矩阵（gen-matrix.sh 生成，一个变体一行）：
+#   artifact_name  要下载的 build artifact 名（内含 dotnet-sdk-*.tar.gz + Private.SourceBuilt.Artifacts.*.tar.gz）
+#   test_id        结果 artifact 的后缀（test-smoke--<test_id> / test-r2r--<test_id>）
+#   variant/abi/rid/elf_flags/sdk_version/test_rootfs/test_invariant/glibc_max/glibcxx_max
+#
+# plan job 把每个变体展开成 variant × suite(smoke,r2r)；test job 只有一份定义，
+# smoke 才做 setup-dotnet + probe IL 编译 + feed-check。
+#
+# 测试在 ubuntu-26.04 runner 上以透明模式运行 LoongArch 程序（QEMU 10.2.1，rootfs 来自
+# GHCR）；ABI1.0（lns8）在 QEMU 下 SDK CLI 无法启动，不会出现在 matrix 里，调用方负责标注。
+
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: '{"include":[...]} 形式的测试矩阵 JSON（含 smoke/r2r 共用的变体字段）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+    - id: plan
+      env:
+        MATRIX: ${{ inputs.matrix }}
+      run: |
+        set -euo pipefail
+        printf '%s' "$MATRIX" | jq -c '
+          {include: [ .include[] | . as $m | ("smoke", "r2r") as $s | $m + {suite: $s} ]}
+        ' > matrix.json
+        printf 'matrix=%s\n' "$(cat matrix.json)" >> "$GITHUB_OUTPUT"
+        cat matrix.json
+
+  test:
+    needs: plan
+    name: ${{ matrix.suite }} · ${{ matrix.test_id }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Download build artifact
+      uses: actions/download-artifact@v4
+      continue-on-error: true
+      with:
+        name: ${{ matrix.artifact_name }}
+        path: artifacts
+
+    - name: Check artifact present
+      id: art
+      run: |
+        set -euo pipefail
+        # upload-artifact 会保留路径相对公共祖先的层级，必须递归找
+        sdk=$(find artifacts -type f -name 'dotnet-sdk-*.tar.gz' -print -quit 2>/dev/null || true)
+        psa=$(find artifacts -type f -name 'Private.SourceBuilt.Artifacts.*.tar.gz' -print -quit 2>/dev/null || true)
+        if [ -n "$sdk" ] && [ -n "$psa" ]; then
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          echo "SDK: $sdk"
+          echo "PSA: $psa"
+        else
+          echo "present=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::artifact ${{ matrix.artifact_name }} 不存在（构建失败？），跳过 ${{ matrix.suite }}"
+          { echo "### ${{ matrix.suite }} · ${{ matrix.test_id }}"; echo; echo "跳过：构建产物不存在（构建失败或被跳过）。"; } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Install qemu-user + qemu-user-binfmt
+      if: steps.art.outputs.present == 'true'
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-user qemu-user-binfmt
+        test -e /proc/sys/fs/binfmt_misc/qemu-loongarch64
+        qemu-loongarch64 --version | head -1
+
+    # x64 dotnet 只用于 smoke：x64 上编译 probe IL（qemu 下 10.x/11.x 的 csc/MSBuild 不可靠）
+    # 以及本地 PSA feed 的还原校验（feed-check.sh）。
+    - uses: actions/setup-dotnet@v4
+      if: steps.art.outputs.present == 'true' && matrix.suite == 'smoke'
+      with:
+        dotnet-version: '9.0.x'
+
+    - name: Build ABI probe IL (x64)
+      if: steps.art.outputs.present == 'true' && matrix.suite == 'smoke'
+      run: |
+        set -euo pipefail
+        dotnet build scripts/abi-probe -c Release -p:ProbeTfm=net9.0 -o "$RUNNER_TEMP/probe-prebuilt" --nologo -v q
+        ls -l "$RUNNER_TEMP/probe-prebuilt"
+
+    - name: Run ${{ matrix.suite }} suite
+      if: steps.art.outputs.present == 'true'
+      env:
+        SUITE: ${{ matrix.suite }}
+        ROOTFS_IMAGE: ${{ matrix.test_rootfs }}
+        VARIANT: ${{ matrix.variant }}
+        ABI: ${{ matrix.abi }}
+        RID: ${{ matrix.rid }}
+        ELF_FLAGS: ${{ matrix.elf_flags }}
+        SDK_VERSION: ${{ matrix.sdk_version }}
+        TEST_INVARIANT: ${{ matrix.test_invariant }}
+      run: |
+        set -euo pipefail
+        args=( --suite "$SUITE"
+               --artifact-dir artifacts
+               --rootfs-image "$ROOTFS_IMAGE"
+               --variant "$VARIANT"
+               --abi "$ABI"
+               --rid "$RID"
+               --eflags "$ELF_FLAGS"
+               --sdk-version "$SDK_VERSION"
+               --invariant "${TEST_INVARIANT:-1}"
+               --out-dir test-out )
+        if [ "$SUITE" = "smoke" ]; then
+          args+=( --probe-dll-dir "$RUNNER_TEMP/probe-prebuilt" --feed-check )
+        fi
+        bash scripts/sdk-test/run-suite.sh "${args[@]}"
+
+    - name: Job summary
+      if: always() && steps.art.outputs.present == 'true'
+      run: |
+        if [ -f test-out/report.md ]; then
+          cat test-out/report.md >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "### ${{ matrix.suite }} · ${{ matrix.test_id }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "测试脚本没有产出报告（见日志）。" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Upload test results
+      if: always() && steps.art.outputs.present == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-${{ matrix.suite }}--${{ matrix.test_id }}
+        retention-days: 30
+        if-no-files-found: warn
+        path: test-out

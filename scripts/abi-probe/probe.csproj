@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- TFM 可被 -p:ProbeTfm=net10.0 覆盖：test.yml 里要在「被测 SDK」上编译，
+         而 net9/net10/net11 的 SDK 各自只带自己那个主版本的 targeting pack，
+         写死 net9.0 会让 net10/net11 的 Release 连编译都过不去（要去 NuGet 拉 ref pack）。 -->
+    <ProbeTfm Condition="'$(ProbeTfm)' == ''">net9.0</ProbeTfm>
+    <TargetFramework>$(ProbeTfm)</TargetFramework>
+
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>probe</AssemblyName>
+    <RootNamespace>abi_probe</RootNamespace>
+
+    <!-- 故意打开 ICU 全球化：这是「目标镜像里到底能不能跑真 .NET」的一部分，
+         缺 ICU 时应表现为明确失败，而不是被 invariant 模式掩盖过去。
+         只想测 ABI/模拟器、不关心 ICU 时用 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 覆盖。 -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+
+    <!-- LatestMajor：预编译的 IL 产物要能跑在「被测 SDK 自带的那个运行时」上。
+         test.yml 里 ABI1.0 的 SDK 无法自己编译（老世界信号 ABI，见 docs/abi-calibration.md），
+         只能拿 runner 上编好的 dll 去 dotnet exec —— 而各 Release 的运行时主版本不同
+         （net9/net10/net11），所以按版本回滚是必须的，否则 net10 的 Release 会报找不到
+         Microsoft.NETCore.App 9.0.x。探针本身不依赖任何版本的专有 API。 -->
+    <RollForward>LatestMajor</RollForward>
+
+    <!-- 要 apphost 可执行文件：它比 `dotnet probe.dll` 多验一层 ELF 解释器（ld.so）解析 -->
+    <UseAppHost>true</UseAppHost>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>

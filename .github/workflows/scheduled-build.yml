@@ -1,0 +1,106 @@
+name: Scheduled Build LoongArch .NET SDK
+
+# 每 4 小时构建一次 upstream dotnet/dotnet main。
+# run-name 只能引用 github / inputs 上下文，schedule 事件本身拿不到上游 commit 与
+# OfficialBuildId；所以 schedule 只跑轻量的 dispatch job，解析出两者后用
+# workflow_dispatch 触发真正的 build job（新 run 的标题由 inputs 拼出）。
+# 标题只显示 commit_short（dispatch job 传前 12 位）；手动触发未传 commit_short 时
+# 不显示 40 位完整 commit（要显示短 commit 就加 -f commit_short=<前12位>）。
+run-name: "${{ github.event_name == 'schedule' && 'Trigger scheduled LoongArch .NET SDK build' || format('Scheduled Build LoongArch .NET SDK {0}@ {1}', inputs.commit_short && format('{0} ', inputs.commit_short) || '', inputs.official_build_id) }}"
+
+on:
+  schedule:
+    # 避开整点（GitHub 建议非 0 分钟，整点高负载会导致定时任务长时间延迟甚至丢弃）；
+    # 改名后的新 workflow 也需要一次 cron 变更来重新注册 schedule。
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'dotnet/dotnet main 的完整 commit sha（由 schedule 的 dispatch job 解析）'
+        required: true
+        type: string
+      commit_short:
+        description: 'run 标题显示的短 commit sha（仅显示用，建议前 12 位；留空则标题不显示 commit）'
+        required: false
+        type: string
+        default: ''
+      official_build_id:
+        description: 'OfficialBuildId（如 20261221.3）'
+        required: true
+        type: string
+
+jobs:
+  dispatch:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+    - name: Resolve upstream main commit and OfficialBuildId
+      id: res
+      run: |
+        set -euo pipefail
+        commit=$(git ls-remote https://github.com/dotnet/dotnet refs/heads/main | awk '{print $1}')
+        test -n "$commit"
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        echo "commit_short=${commit:0:12}" >> "$GITHUB_OUTPUT"
+        echo "official_build_id=$(date -u +%Y%m%d).$(date -u +%-H)" >> "$GITHUB_OUTPUT"
+        echo "upstream main: $commit"
+    - name: Dispatch build run
+      env:
+        GH_TOKEN: ${{ github.token }}
+        COMMIT: ${{ steps.res.outputs.commit }}
+        COMMIT_SHORT: ${{ steps.res.outputs.commit_short }}
+        OFFICIAL_BUILD_ID: ${{ steps.res.outputs.official_build_id }}
+      run: |
+        gh workflow run scheduled-build.yml \
+          --repo "$GITHUB_REPOSITORY" --ref main \
+          -f commit="$COMMIT" \
+          -f commit_short="$COMMIT_SHORT" \
+          -f official_build_id="$OFFICIAL_BUILD_ID"
+
+  # 从 config/targets.json 生成构建矩阵与运行时测试矩阵
+  # （推导在 scripts/ci/gen-matrix.sh，与 release.yml 共用；docker_tag 等来自 variants 表）
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      build_matrix: ${{ steps.plan.outputs.build_matrix }}
+      test_matrix: ${{ steps.plan.outputs.test_matrix }}
+      has_tests: ${{ steps.plan.outputs.has_tests }}
+    steps:
+    - uses: actions/checkout@v4
+    - id: plan
+      env:
+        COMMIT: ${{ inputs.commit }}
+        OFFICIAL_BUILD_ID: ${{ inputs.official_build_id }}
+      run: |
+        set -euo pipefail
+        out=ci-out
+        bash scripts/ci/gen-matrix.sh scheduled \
+          --config config/targets.json \
+          --commit "$COMMIT" \
+          --official-build-id "$OFFICIAL_BUILD_ID" \
+          --out-dir "$out"
+        printf 'build_matrix=%s\n' "$(cat "$out/build.json")" >> "$GITHUB_OUTPUT"
+        printf 'test_matrix=%s\n' "$(cat "$out/test.json")" >> "$GITHUB_OUTPUT"
+        echo "has_tests=$(jq '.include | length > 0' "$out/test.json")" >> "$GITHUB_OUTPUT"
+        echo "--- 构建矩阵 ---"; cat "$out/build.json"
+        echo "--- 运行时测试矩阵 ---"; cat "$out/test.json"
+
+  # 构建统一在可复用的 build-sdk.yml（source 为 upstream commit）
+  build:
+    needs: plan
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/build-sdk.yml
+    with:
+      matrix: ${{ needs.plan.outputs.build_matrix }}
+
+  # 构建后的运行时测试（smoke / r2r）：复用与 release.yml 相同的 sdk-test.yml。
+  # scheduled build 的 SDK 版本不固定（upstream main），由 guest 脚本从 SDK 内部推导。
+  sdk-test:
+    needs: [plan, build]
+    if: ${{ always() && needs.plan.outputs.has_tests == 'true' && needs.build.result != 'cancelled' }}
+    uses: ./.github/workflows/sdk-test.yml
+    with:
+      matrix: ${{ needs.plan.outputs.test_matrix }}

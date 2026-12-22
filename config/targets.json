@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "构建目标表 —— build.yml / selfcheck.yml / nupkg.yml 共用的唯一事实来源。",
+    "构建目标表 —— release.yml / scheduled-build.yml / sdk-test.yml / nupkg.yml 共用的唯一事实来源。",
     "",
     "targets[]  每条 = 一个 (ref × 构建变体)。同一个 release_tag 的多个变体（如 lns23 + alpine）",
     "           合并发布到同一个 GitHub Release。",
@@ -41,8 +41,11 @@
     "                               musl 工具链不做符号版本化 —— alpine 产物里一个 GLIBCXX_ 符号",
     "                               都没有（实测 11.0.100-rc.1），所以留空；glibc 变体取实测上限",
     "",
-    "只在 test.yml 里用到的键（binfmt_image、binfmt_arch、runtime_test、test_image、test_deps、",
-    "test_invariant）不在这份配置里 —— test.yml 尚未合并，等它搬过来时再加进对应的表。",
+    "测试相关字段（release.yml / scheduled-build.yml 的运行时测试用，证据见 docs/abi-calibration.md）：",
+    "  runtime_test       abis 表：full = 透明模式跑 smoke + r2r；unsupported = 不跑运行时测试",
+    "                     （ABI1.0 老世界信号 ABI 在 QEMU 下无法启动 SDK CLI）",
+    "  test_rootfs        variants 表：准备好的 guest rootfs 的 GHCR 镜像引用",
+    "  test_invariant     variants 表：1 = guest 内设 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1",
     "",
     "net12 三行是占位：ref 用的是还不存在的 v12.0.100-preview.1-abiX.0（误开 enabled 会在",
     "克隆那一步就失败，不会白跑构建），buildid 留空；v12 分支/tag 就绪后换成真实值再开。",
@@ -53,11 +56,13 @@
   "abis": {
     "abi1.0": {
       "elf_flags": "0x3",
+      "runtime_test": "unsupported",
       "nuget_source": "https://nuget.loongnix.cn/v3/index.json",
       "nuget_api_key_secret": "LOONGSON_API_KEY_NUGET"
     },
     "abi2.0": {
       "elf_flags": "0x43",
+      "runtime_test": "full",
       "nuget_source": "https://lnuget.loongnix.cn/v3/index.json",
       "nuget_api_key_secret": "LOONGSON_API_KEY_LNUGET"
     }
@@ -76,14 +81,18 @@
       "rid": "linux-loongarch64",
       "docker_tag": "azurelinux-3.0-net10.0-cross-loongarch64-lns23",
       "glibc_max": "2.38",
-      "glibcxx_max": "3.4.30"
+      "glibcxx_max": "3.4.30",
+      "test_rootfs": "ghcr.io/chenguohui/loongarch-test-rootfs:lns23-20261215",
+      "test_invariant": "1"
     },
     "alpine": {
       "os": "linux-musl",
       "rid": "linux-musl-loongarch64",
       "docker_tag": "azurelinux-3.0-net10.0-cross-loongarch64-musl",
       "glibc_max": "",
-      "glibcxx_max": ""
+      "glibcxx_max": "",
+      "test_rootfs": "ghcr.io/chenguohui/loongarch-test-rootfs:alpine-20261215",
+      "test_invariant": "1"
     }
   },
 

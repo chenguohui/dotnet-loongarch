@@ -2,9 +2,9 @@
 # ============================================================================
 # fetch-releases.sh —— 把 config/targets.json 里 enabled 的发布产物拉到本地
 #
-# 对象是 GitHub Release 里 build.yml 发出去的资产（默认只取 SDK tar.gz，--all 时连
-# Private.SourceBuilt.Artifacts.* 一起）。tag 不在配置表里直接写着，按与 build.yml 的
-# prepare、selfcheck.yml 的 plan 逐字相同的规则从 ref + abi 推导：
+# 对象是 GitHub Release 里 release.yml 发出去的资产（默认只取 SDK tar.gz，--all 时连
+# Private.SourceBuilt.Artifacts.* 一起）。tag 不在配置表里直接写着，按与 release.yml 的
+# prepare（scripts/ci/gen-matrix.sh）逐字相同的规则从 ref + abi 推导：
 #   sdk_version = ref 去掉 "v" 前缀与 "-abiX.0" 后缀（条目里显式写了就用显式的）
 #   release_tag = v<sdk_version>-<abi>（同上）
 # 注意 ref 是 chenguohui/dotnet 里的分支/tag，**不是** Release tag —— 两者偶尔同名
@@ -208,7 +208,7 @@ plan_tag() {   # $1 = tag；把资产清单写成 $WORK/<tag>.assets，要下的
     return 1
   fi
 
-  # 认哪些资产：默认只认 SDK（后缀判据与 selfcheck.yml 一致），--all 才连 PSA 一起
+  # 认哪些资产：默认只认 SDK（后缀判据与发布后自检一致），--all 才连 PSA 一起
   local n=0
   while IFS=$'\t' read -r size name url digest; do
     [ -n "$name" ] || continue
