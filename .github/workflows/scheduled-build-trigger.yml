@@ -1,0 +1,41 @@
+name: Trigger Scheduled Build LoongArch .NET SDK
+run-name: Trigger Scheduled Build LoongArch .NET SDK
+
+# 每 4 小时触发一次 upstream dotnet/dotnet main 的定时构建。
+# run-name 只能在 run 创建时由 inputs 拼出，schedule 事件本身没有 inputs；
+# 所以本工作流只做轻量解析（上游 main commit + OfficialBuildId），再用
+# workflow_dispatch 触发 scheduled-build.yml，让真正的构建 run 标题带上
+# 短 commit 与 OfficialBuildId，同时构建/测试逻辑与触发方式解耦。
+on:
+  schedule:
+    # 避开整点（GitHub 建议非 0 分钟，整点高负载会导致定时任务延迟甚至丢弃）
+    - cron: '17 */4 * * *'
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+    - name: Resolve upstream main commit and OfficialBuildId
+      id: res
+      run: |
+        set -euo pipefail
+        commit=$(git ls-remote https://github.com/dotnet/dotnet refs/heads/main | awk '{print $1}')
+        test -n "$commit"
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        echo "commit_short=${commit:0:12}" >> "$GITHUB_OUTPUT"
+        echo "official_build_id=$(date -u +%Y%m%d).$(date -u +%-H)" >> "$GITHUB_OUTPUT"
+        echo "upstream main: $commit"
+    - name: Dispatch scheduled build
+      env:
+        GH_TOKEN: ${{ github.token }}
+        COMMIT: ${{ steps.res.outputs.commit }}
+        COMMIT_SHORT: ${{ steps.res.outputs.commit_short }}
+        OFFICIAL_BUILD_ID: ${{ steps.res.outputs.official_build_id }}
+      run: |
+        gh workflow run scheduled-build.yml \
+          --repo "$GITHUB_REPOSITORY" --ref main \
+          -f commit="$COMMIT" \
+          -f commit_short="$COMMIT_SHORT" \
+          -f official_build_id="$OFFICIAL_BUILD_ID"
